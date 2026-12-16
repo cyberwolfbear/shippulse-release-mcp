@@ -1,0 +1,110 @@
+modules:
+  jira:globalPage:
+    - key: shippulse-release-radar
+      resource: shippulse-ui
+      resolver:
+        function: shippulse-resolver
+      title: ShipPulse MCP
+      route: shippulse-mcp
+  jira:issuePanel:
+    - key: shippulse-issue-triage
+      resource: shippulse-ui
+      resolver:
+        function: shippulse-resolver
+      title: ShipPulse Release & Drift Context
+      icon: resource:shippulse-ui;icon.svg
+  rovo:mcp:
+    - key: shippulse-mcp-server
+      name: ShipPulse Release MCP
+      tools:
+        - evaluate-release-gate
+        - detect-deploy-drift
+        - correlate-pr-context
+        - triage-incident-blast
+  action:
+    - key: evaluate-release-gate
+      name: Evaluate Release Confidence Gate
+      function: mcp-release-gate
+      actionVerb: GET
+      description: Computes a deterministic 0-100 release-confidence score, hard
+        blockers, and GO/CAUTION/HOLD verdict for a service release.
+      inputs:
+        releaseId:
+          title: Release ID
+          type: string
+          required: true
+          description: Release identifier such as REL-2026-301 or service name such as
+            checkout-api.
+    - key: detect-deploy-drift
+      name: Detect Staging vs Production Drift
+      function: mcp-deploy-drift
+      actionVerb: GET
+      description: Computes exact symmetric commit set-difference between staging and
+        production, flagging unbackported production hotfixes.
+      inputs:
+        releaseId:
+          title: Release ID
+          type: string
+          required: true
+          description: Release identifier or service name to inspect for environment drift.
+    - key: correlate-pr-context
+      name: Correlate PR & Jira Issue Context
+      function: mcp-correlate-pr
+      actionVerb: GET
+      description: Correlates a Jira issue key or Bitbucket PR ID with linked
+        services, CI checks, review approvals, and release blockers.
+      inputs:
+        issueOrPr:
+          title: Jira Issue Key or PR ID
+          type: string
+          required: true
+          description: Jira issue key such as ENG-301 or Bitbucket PR ID such as PR-842.
+    - key: triage-incident-blast
+      name: Triage Incident Blast Radius
+      function: mcp-triage-incident
+      actionVerb: GET
+      description: Ranks active incidents and candidate suspect PRs across affected
+        services by deterministic triage urgency score.
+      inputs:
+        serviceName:
+          title: Service Name
+          type: string
+          required: false
+          description: Optional service filter such as checkout-api; omit to rank across
+            all tracked services.
+  function:
+    - key: shippulse-resolver
+      handler: index.handler
+    - key: mcp-release-gate
+      handler: mcpTools.evaluateReleaseGateTool
+    - key: mcp-deploy-drift
+      handler: mcpTools.detectDeployDriftTool
+    - key: mcp-correlate-pr
+      handler: mcpTools.correlatePrContextTool
+    - key: mcp-triage-incident
+      handler: mcpTools.triageIncidentBlastTool
+resources:
+  - key: shippulse-ui
+    path: static/ui/dist
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  rovo:
+    tag: shippuls
+    description: Deployment-aware Jira & Bitbucket release gate, drift detector, and
+      incident triage MCP server.
+    keywords:
+      - mcp
+      - releases
+      - bitbucket
+      - triage
+      - devops
+  id: ari:cloud:ecosystem::app/d78cbc9c-4b77-4731-a2e6-5400a37d490e
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-user
+    - read:jira-work
+    - write:jira-work
