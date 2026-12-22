@@ -16,7 +16,8 @@ import type {
   BitbucketSyncStatus,
   JiraReceiptResult,
   JiraSyncResult,
-  ReleasePlatformAdapter
+  ReleasePlatformAdapter,
+  ReleaseWorkspaceState
 } from '../adapters/contracts';
 import { createDemoReleases } from '../adapters/simulatorAdapter';
 
@@ -82,9 +83,31 @@ export class ReleaseService {
     );
   }
 
+  private async ensureInitializedState(): Promise<ReleaseWorkspaceState> {
+    const state = await this.adapter.loadState();
+    if (
+      this.adapter.mode === 'FORGE_LIVE' &&
+      !state.initialized &&
+      state.releases.length === 0
+    ) {
+      const seeded: ReleaseWorkspaceState = {
+        releases: createDemoReleases(),
+        simulated: true,
+        initialized: true,
+        lastUpdatedAt: new Date().toISOString()
+      };
+      if (this.adapter.seedInitialState) {
+        return this.adapter.seedInitialState(seeded);
+      }
+      await this.adapter.saveState(seeded);
+      return seeded;
+    }
+    return state;
+  }
+
   async getDashboard(): Promise<ReleaseDashboard> {
     const [state, actor, bitbucket] = await Promise.all([
-      this.adapter.loadState(),
+      this.ensureInitializedState(),
       this.adapter.getCurrentActor(),
       this.adapter.checkBitbucketStatus()
     ]);
@@ -122,6 +145,7 @@ export class ReleaseService {
     await this.adapter.saveState({
       releases,
       simulated: true,
+      initialized: true,
       lastUpdatedAt: new Date().toISOString()
     });
     return this.getDashboard();
@@ -131,20 +155,21 @@ export class ReleaseService {
     await this.adapter.saveState({
       releases: [],
       simulated: this.adapter.mode === 'SIMULATOR',
+      initialized: true,
       lastUpdatedAt: new Date().toISOString()
     });
     return this.getDashboard();
   }
 
   async evaluateGate(releaseIdOrService: string): Promise<ReleaseGateEvaluation | null> {
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, releaseIdOrService);
     const rel = idx >= 0 ? state.releases[idx] : undefined;
     return rel ? evaluateReleaseGate(rel) : null;
   }
 
   async detectDrift(releaseIdOrService: string): Promise<DriftReport | null> {
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, releaseIdOrService);
     const rel = idx >= 0 ? state.releases[idx] : undefined;
     return rel ? detectEnvironmentDrift(rel) : null;
@@ -153,7 +178,7 @@ export class ReleaseService {
   async correlatePrOrIssue(issueOrPr: string): Promise<CorrelatedPrContext> {
     const safeQuery = sanitizeQuery(issueOrPr, 64);
     const q = safeQuery.toLowerCase();
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
 
     for (const rel of state.releases) {
       const pr = rel.pullRequests.find(
@@ -188,7 +213,7 @@ export class ReleaseService {
   }
 
   async triageIncidents(serviceName?: string): Promise<IncidentBlastRank[]> {
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const safeFilter = sanitizeQuery(serviceName, 64);
     return rankIncidentBlastRadius(state.releases, safeFilter || undefined);
   }
@@ -196,7 +221,7 @@ export class ReleaseService {
   async approvePr(releaseId: string, prId: string): Promise<EnrichedRelease> {
     const safeRelId = sanitizeQuery(releaseId, 64);
     const safePrId = sanitizeQuery(prId, 32);
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, safeRelId);
     const existing = idx >= 0 ? state.releases[idx] : undefined;
     if (!existing) {
@@ -227,7 +252,7 @@ export class ReleaseService {
   async rerunPrCi(releaseId: string, prId: string): Promise<EnrichedRelease> {
     const safeRelId = sanitizeQuery(releaseId, 64);
     const safePrId = sanitizeQuery(prId, 32);
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, safeRelId);
     const existing = idx >= 0 ? state.releases[idx] : undefined;
     if (!existing) {
@@ -256,7 +281,7 @@ export class ReleaseService {
   async resolveIncident(releaseId: string, incidentId: string): Promise<EnrichedRelease> {
     const safeRelId = sanitizeQuery(releaseId, 64);
     const safeIncId = sanitizeQuery(incidentId, 32);
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, safeRelId);
     const existing = idx >= 0 ? state.releases[idx] : undefined;
     if (!existing) {
@@ -284,7 +309,7 @@ export class ReleaseService {
 
   async backportHotfixes(releaseId: string): Promise<EnrichedRelease> {
     const safeRelId = sanitizeQuery(releaseId, 64);
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, safeRelId);
     const existing = idx >= 0 ? state.releases[idx] : undefined;
     if (!existing) {
@@ -310,7 +335,7 @@ export class ReleaseService {
     releaseId: string
   ): Promise<{ ok: true; item: EnrichedRelease } | { ok: false; error: string }> {
     const safeRelId = sanitizeQuery(releaseId, 64);
-    const state = await this.adapter.loadState();
+    const state = await this.ensureInitializedState();
     const idx = this.findReleaseIndex(state.releases, safeRelId);
     const existing = idx >= 0 ? state.releases[idx] : undefined;
     if (!existing) {
@@ -345,7 +370,7 @@ export class ReleaseService {
   async postGateReceipt(releaseId: string, issueKey?: string): Promise<GateReceiptResponse> {
     const safeRelId = sanitizeQuery(releaseId, 64);
     const [state, actor] = await Promise.all([
-      this.adapter.loadState(),
+      this.ensureInitializedState(),
       this.adapter.getCurrentActor()
     ]);
     const idx = this.findReleaseIndex(state.releases, safeRelId);
@@ -354,13 +379,33 @@ export class ReleaseService {
       throw new Error(`Release ${safeRelId} not found.`);
     }
     const gate = evaluateReleaseGate(existing);
-    const targetIssue =
-      sanitizeQuery(issueKey, 32).toUpperCase() ||
+    const explicitKey = sanitizeQuery(issueKey, 32).toUpperCase();
+    const defaultReleaseKey = (
       existing.pullRequests[0]?.issueKey ||
       existing.incidents[0]?.issueKey ||
-      'ENG-301';
-    const receipt = buildSignedGateReceipt(existing, gate, actor.actorName, targetIssue);
-    const jira = await this.adapter.postJiraGateReceipt(targetIssue, receipt.adfBody);
+      'ENG-301'
+    ).toUpperCase();
+    const targetIssue = explicitKey || defaultReleaseKey;
+    let receipt = buildSignedGateReceipt(existing, gate, actor.actorName, targetIssue);
+    let jira = await this.adapter.postJiraGateReceipt(targetIssue, receipt.adfBody);
+
+    const canFallbackToLiveIssue =
+      !jira.posted &&
+      this.adapter.mode === 'FORGE_LIVE' &&
+      state.simulated &&
+      (!explicitKey || explicitKey === defaultReleaseKey) &&
+      (jira.httpStatus === undefined || jira.httpStatus === 404);
+
+    if (canFallbackToLiveIssue) {
+      const liveSync = await this.adapter.fetchLiveJiraIssues();
+      const liveIssueKey = liveSync.synced ? liveSync.issues[0]?.key : undefined;
+      if (liveIssueKey && liveIssueKey.toUpperCase() !== targetIssue) {
+        const fallbackKey = liveIssueKey.toUpperCase();
+        receipt = buildSignedGateReceipt(existing, gate, actor.actorName, fallbackKey);
+        jira = await this.adapter.postJiraGateReceipt(fallbackKey, receipt.adfBody);
+      }
+    }
+
     return { receipt, jira };
   }
 

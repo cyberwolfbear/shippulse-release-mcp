@@ -19,6 +19,7 @@ const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]{1,15}-\d{1,8}$/;
 
 interface WorkspaceMeta {
   simulated: boolean;
+  initialized?: boolean;
   lastUpdatedAt: string;
 }
 
@@ -76,7 +77,7 @@ function parseJiraIssuesPayload(raw: unknown): LiveJiraIssueSummary[] {
 }
 
 export function createForgeReleaseAdapter(): ReleasePlatformAdapter {
-  return {
+  const adapter: ReleasePlatformAdapter = {
     mode: 'FORGE_LIVE',
 
     async loadState(): Promise<ReleaseWorkspaceState> {
@@ -84,9 +85,11 @@ export function createForgeReleaseAdapter(): ReleasePlatformAdapter {
         kvs.get<ReleaseCandidate[]>(RELEASES_KEY),
         kvs.get<WorkspaceMeta>(META_KEY)
       ]);
+      const safeReleases = Array.isArray(releases) ? releases : [];
       return {
-        releases: Array.isArray(releases) ? releases : [],
+        releases: safeReleases,
         simulated: meta?.simulated ?? false,
+        initialized: meta?.initialized ?? safeReleases.length > 0,
         lastUpdatedAt: meta?.lastUpdatedAt ?? new Date().toISOString()
       };
     },
@@ -94,11 +97,29 @@ export function createForgeReleaseAdapter(): ReleasePlatformAdapter {
     async saveState(state: ReleaseWorkspaceState): Promise<void> {
       const meta: WorkspaceMeta = {
         simulated: state.simulated,
+        initialized: true,
         lastUpdatedAt: state.lastUpdatedAt
       };
       assertWithinKvsLimit(RELEASES_KEY, state.releases);
       assertWithinKvsLimit(META_KEY, meta);
       await Promise.all([kvs.set(RELEASES_KEY, state.releases), kvs.set(META_KEY, meta)]);
+    },
+
+    async seedInitialState(state: ReleaseWorkspaceState): Promise<ReleaseWorkspaceState> {
+      const meta: WorkspaceMeta = {
+        simulated: state.simulated,
+        initialized: true,
+        lastUpdatedAt: state.lastUpdatedAt
+      };
+      assertWithinKvsLimit(RELEASES_KEY, state.releases);
+      assertWithinKvsLimit(META_KEY, meta);
+      try {
+        await kvs.set(RELEASES_KEY, state.releases, { keyPolicy: 'FAIL_IF_EXISTS' });
+      } catch {
+        return adapter.loadState();
+      }
+      await kvs.set(META_KEY, meta, { keyPolicy: 'FAIL_IF_EXISTS' }).catch(() => undefined);
+      return adapter.loadState();
     },
 
     async getCurrentActor(): Promise<EngineerProfile> {
@@ -172,6 +193,7 @@ export function createForgeReleaseAdapter(): ReleasePlatformAdapter {
           posted: false,
           simulated: false,
           issueKey: cleanKey,
+          httpStatus: res.status,
           error: `Jira returned HTTP ${res.status} for ${cleanKey} (issue may not exist on this site). Receipt digest generated locally.`,
           postedAt
         };
@@ -228,4 +250,5 @@ export function createForgeReleaseAdapter(): ReleasePlatformAdapter {
       }
     }
   };
+  return adapter;
 }
